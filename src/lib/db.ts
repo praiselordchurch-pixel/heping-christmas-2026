@@ -150,7 +150,7 @@ export async function getVisibleOrnaments(): Promise<OrnamentRecord[]> {
     FROM ornaments
     WHERE is_visible = TRUE
     ORDER BY created_at ASC
-    LIMIT 400
+    LIMIT 1000
   `) as unknown as RawOrnamentRow[];
   return rows.map(mapOrnamentRow);
 }
@@ -164,7 +164,7 @@ export async function getAllOrnamentsAdmin(): Promise<OrnamentRecord[]> {
            has_photo, source, is_visible, is_redeemed, redeemed_at, created_at
     FROM ornaments
     ORDER BY created_at DESC
-    LIMIT 500
+    LIMIT 1000
   `) as unknown as RawOrnamentRow[];
   return rows.map(mapOrnamentRow);
 }

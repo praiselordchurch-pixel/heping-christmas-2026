@@ -1,36 +1,11 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 🎄 和平實小聖誕快閃2026｜魔法拍貼 × 點亮聖誕樹
 
-## Getting Started
+專為國小校門口聖誕快閃打造的免下載、免註冊網頁 APP（Next.js + Neon PostgreSQL + Vercel）。
 
-First, run the development server:
+## 核心功能
+- **手機玩家頁（`/`）**：拍照非必需！支援「🎨 可愛角色拍立得」、「📸 真人拍立得（含隱私不公開開關）」、「✏️ 手指塗鴉拍立得」與「💌 10 秒直接掛吊飾」，完成後領取小禮物兌換券並可回到聖誕樹主頁。
+- **現場聖誕樹頁（`/tree`）**：每 3 秒即時同步新掛飾與「叮咚」音效，點擊樹上任一吊飾皆可查看拍立得與祝福語；內建右下角「免手機平板代操模式」讓沒手機的小朋友也能快速掛樹。
+- **同工管理後台（`/admin`）**：PIN 密碼登入，支援**一鍵切換「活動已結束（鎖定為純看樹回憶模式）」**、即時審核隱藏／刪除吊飾、彩排一鍵歸零，以及下載校門口高畫質立牌 QR Code 海報。
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
-
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## 快速部署與上線
+請直接查看繁體中文步驟手冊：👉 [`SETUP_GUIDE.md`](./SETUP_GUIDE.md)

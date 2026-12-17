@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, Download, Gift, Lock, Sparkles } from "lucide-react";
+import { CheckCircle2, Download, Gift, Sparkles } from "lucide-react";
 import { ChristmasTreeStage } from "@/components/ChristmasTreeStage";
 import { LineBrowserBanner } from "@/components/LineBrowserBanner";
 import { OrnamentDetailModal } from "@/components/OrnamentDetailModal";
@@ -178,20 +178,7 @@ export default function MobileHomePage() {
   // ==================== READ-ONLY ARCHIVE MODE (ENDED) ====================
   if (settings.status === "ended") {
     return (
-      <main className="max-w-4xl mx-auto px-3 sm:px-5 py-5 space-y-4">
-        <div className="rounded-3xl p-5 bg-gradient-to-br from-emerald-900 via-emerald-950 to-slate-900 text-white shadow-lg border border-emerald-700/40 text-center space-y-2">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 text-amber-200 text-xs font-bold">
-            <Lock className="w-3.5 h-3.5" />
-            活動已圓滿結束 · 聖誕回憶模式
-          </div>
-          <h1 className="text-xl sm:text-2xl font-extrabold text-amber-100">
-            {settings.event_title}
-          </h1>
-          <p className="text-sm text-emerald-100/90 max-w-lg mx-auto">
-            {settings.ended_message}
-          </p>
-        </div>
-
+      <main className="max-w-7xl mx-auto px-2 sm:px-3 py-2.5 pb-10 space-y-4">
         <ChristmasTreeStage
           settings={settings}
           ornaments={ornaments}
@@ -199,7 +186,7 @@ export default function MobileHomePage() {
           showKioskControls={false}
         />
 
-        <footer className="text-center pt-2 pb-6 text-xs text-slate-400">
+        <footer className="text-center pt-2 pb-4 text-xs text-slate-400">
           <Link href="/admin" className="hover:text-slate-600 underline">
             同工管理入口
           </Link>

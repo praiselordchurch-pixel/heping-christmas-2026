@@ -1,9 +1,20 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Search, Volume2, VolumeX, X, ZoomIn } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Pause,
+  Play,
+  Search,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  X,
+  ZoomIn,
+} from "lucide-react";
 import {
   getOrnamentMeta,
   getTreeSlot,
@@ -32,6 +43,13 @@ const SNOWFLAKES = Array.from({ length: 18 }, (_, i) => ({
 
 type ZoomLevel = 1 | 1.8 | 2.6;
 
+function getCardTypeLabel(cardType: OrnamentRecord["card_type"]) {
+  if (cardType === "photo") return "真人拍立得";
+  if (cardType === "doodle") return "手繪塗鴉拍立得";
+  if (cardType === "character") return "可愛角色拍立得";
+  return "溫馨純祝福卡";
+}
+
 export function ChristmasTreeStage({
   settings,
   ornaments,
@@ -45,9 +63,37 @@ export function ChristmasTreeStage({
   const [zoom, setZoom] = useState<ZoomLevel>(1);
   const [searchQuery, setSearchQuery] = useState("");
   const [galleryLimit, setGalleryLimit] = useState(24);
+  const [autoPlay, setAutoPlay] = useState(true);
+  const [cursorId, setCursorId] = useState<string | null>(null);
+  const [seenLatestId, setSeenLatestId] = useState<string | null>(null);
+
+  // 新吊飾剛掛上時，輪播立即插播展示這位小朋友的卡片！
+  if (latestId && latestId !== seenLatestId) {
+    setSeenLatestId(latestId);
+    setCursorId(latestId);
+  }
 
   const isActive = settings.status === "active";
   const count = ornaments.length;
+
+  // 最新在前的輪播清單
+  const newestFirst = useMemo(() => ornaments.slice().reverse(), [ornaments]);
+
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+
+  // 自動輪播排程（每 4.5 秒切換下一張）
+  useEffect(() => {
+    if (!autoPlay || trimmedQuery || newestFirst.length <= 1) return;
+    const timer = setInterval(() => {
+      setCursorId((prevId) => {
+        const curIdx = newestFirst.findIndex((o) => o.id === prevId);
+        const nextIdx =
+          curIdx < 0 ? 1 % newestFirst.length : (curIdx + 1) % newestFirst.length;
+        return newestFirst[nextIdx]?.id ?? null;
+      });
+    }, 4500);
+    return () => clearInterval(timer);
+  }, [autoPlay, trimmedQuery, newestFirst]);
 
   // 依據目前掛載數量與放大倍率，自動調整吊飾尺寸，確保 1 顆到 360+ 顆都美觀好點
   const ornamentSizeClass = useMemo(() => {
@@ -66,7 +112,6 @@ export function ChristmasTreeStage({
 
   const showPhotoDot = count / zoom <= 110;
 
-  const trimmedQuery = searchQuery.trim().toLowerCase();
   const matchedIdSet = useMemo(() => {
     if (!trimmedQuery) return null;
     const cleanNum = trimmedQuery.replace(/^#/, "");
@@ -84,16 +129,42 @@ export function ChristmasTreeStage({
   }, [ornaments, trimmedQuery]);
 
   const galleryList = useMemo(() => {
-    const reversed = ornaments.slice().reverse();
-    if (!matchedIdSet) return reversed;
-    return reversed.filter((o) => matchedIdSet.has(o.id));
-  }, [ornaments, matchedIdSet]);
+    if (!matchedIdSet) return newestFirst;
+    return newestFirst.filter((o) => matchedIdSet.has(o.id));
+  }, [newestFirst, matchedIdSet]);
 
   const visibleGallery = galleryList.slice(0, galleryLimit);
 
+  // 目前輪播主卡片與後續 3 張預覽卡
+  const carouselPool = matchedIdSet ? galleryList : newestFirst;
+  const activeCarouselIndex = useMemo(() => {
+    if (carouselPool.length === 0) return -1;
+    const found = carouselPool.findIndex((o) => o.id === cursorId);
+    return found >= 0 ? found : 0;
+  }, [carouselPool, cursorId]);
+
+  const activeCarouselItem =
+    activeCarouselIndex >= 0 ? carouselPool[activeCarouselIndex] : null;
+
+  const upcomingItems = useMemo(() => {
+    if (carouselPool.length <= 1 || activeCarouselIndex < 0) return [];
+    const previewCount = Math.min(3, carouselPool.length - 1);
+    const items: OrnamentRecord[] = [];
+    for (let i = 1; i <= previewCount; i++) {
+      items.push(carouselPool[(activeCarouselIndex + i) % carouselPool.length]);
+    }
+    return items;
+  }, [carouselPool, activeCarouselIndex]);
+
+  function stepCarousel(delta: number) {
+    if (carouselPool.length <= 1 || activeCarouselIndex < 0) return;
+    const nextIdx =
+      (activeCarouselIndex + delta + carouselPool.length) % carouselPool.length;
+    setCursorId(carouselPool[nextIdx].id);
+  }
+
   // 放大後樹體寬度放大，讓家長用手機滑動即可精準點到 300 顆中的任一顆
-  const stageWidthPx =
-    zoom === 1 ? undefined : zoom === 1.8 ? 920 : 1320;
+  const stageWidthPx = zoom === 1 ? undefined : zoom === 1.8 ? 920 : 1320;
 
   return (
     <div className="space-y-4">
@@ -215,7 +286,7 @@ export function ChristmasTreeStage({
             ? `✨ 找到 ${matchedIdSet.size} 顆符合的吊飾（已在樹上發光標記！）`
             : zoom > 1
               ? "👆 放大模式中：上下左右滑動畫面，輕鬆點擊每一顆吊飾！"
-              : "👆 點擊樹上任一顆發光吊飾看拍立得與祝福語（可支援 300+ 顆同時點亮！）"}
+              : "✨ 樹上金色光環會與下方拍立得卡片同步輪播，也可以直接點擊吊飾看大圖！"}
         </p>
 
         {/* Scrollable Container when Zoomed */}
@@ -266,7 +337,7 @@ export function ChristmasTreeStage({
                 fill="#78350f"
               />
 
-              {/* Expanded lush canopy matching 360+ slot geometry */}
+              {/* Expanded lush canopy matching 322+ slot geometry */}
               <polygon
                 points="200,52 114,170 286,170"
                 fill="url(#treeGradMain)"
@@ -371,19 +442,24 @@ export function ChristmasTreeStage({
               </text>
             </svg>
 
-            {/* ALL Ornaments Overlay (360+ capacity!) */}
+            {/* ALL Ornaments Overlay (322+ capacity!) */}
             {ornaments.map((o, idx) => {
               const slot = getTreeSlot(idx);
               const meta = getOrnamentMeta(o.ornament_type);
               const isNew = o.id === latestId;
               const isMatched = matchedIdSet ? matchedIdSet.has(o.id) : false;
               const isDimmed = matchedIdSet !== null && !isMatched;
+              const isCarouselSpotlight =
+                !matchedIdSet && activeCarouselItem?.id === o.id;
 
               return (
                 <button
                   key={o.id}
                   type="button"
-                  onClick={() => onSelectOrnament(o)}
+                  onClick={() => {
+                    setCursorId(o.id);
+                    onSelectOrnament(o);
+                  }}
                   style={{
                     left: `${slot.x}%`,
                     top: `${slot.y}%`,
@@ -393,13 +469,15 @@ export function ChristmasTreeStage({
                   className={`ornament-btn rounded-full flex items-center justify-center cursor-pointer leading-none ${ornamentSizeClass} ${
                     isMatched
                       ? "z-40 scale-150 ring-4 ring-amber-300 shadow-[0_0_28px_rgba(253,224,71,1)] animate-pulse"
-                      : isNew
-                        ? "ornament-new z-30 ring-4 ring-amber-300 shadow-[0_0_24px_rgba(253,224,71,0.95)]"
-                        : isDimmed
-                          ? "opacity-25 scale-90"
-                          : count <= 140
-                            ? "ornament-swing shadow-md"
-                            : "shadow-sm"
+                      : isCarouselSpotlight
+                        ? "z-30 scale-135 ring-4 ring-amber-300 shadow-[0_0_26px_rgba(253,224,71,0.95)]"
+                        : isNew
+                          ? "ornament-new z-30 ring-4 ring-amber-300 shadow-[0_0_24px_rgba(253,224,71,0.95)]"
+                          : isDimmed
+                            ? "opacity-25 scale-90"
+                            : count <= 140
+                              ? "ornament-swing shadow-md"
+                              : "shadow-sm"
                   }`}
                   title={`#${o.serial_number} ${o.nickname}：${o.wish_text}`}
                 >
@@ -430,8 +508,8 @@ export function ChristmasTreeStage({
         <div className="relative z-20 px-4 sm:px-6 pb-5 pt-2 flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs text-emerald-200/80">
             {isActive
-              ? "💡 人多時可點右上角「放大 1.8x / 2.6x」或用搜尋框快速找到自己的吊飾"
-              : "✨ 活動已圓滿結束，這棵聖誕樹為大家保留今年最溫暖的回憶"}
+              ? "💡 大螢幕純展示模式免點擊！下方會自動輪播每一張拍立得與祝福卡"
+              : "✨ 活動已圓滿結束，下方將持續自動輪播今年最溫暖的每一份祝福"}
           </div>
 
           {isActive && showKioskControls && (
@@ -456,7 +534,183 @@ export function ChristmasTreeStage({
         </div>
       </div>
 
-      {/* Full Blessings Gallery below tree (paginated for smooth 300+ performance) */}
+      {/* ==================== AUTO-PLAYING SPOTLIGHT CAROUSEL ==================== */}
+      {activeCarouselItem && (
+        <section
+          aria-label="現場拍立得與祝福卡片輪播"
+          className="bg-white border-2 border-amber-200/90 rounded-3xl p-4 sm:p-5 shadow-md space-y-3.5"
+        >
+          {/* Carousel Header & Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-extrabold">
+                <Sparkles className="w-3.5 h-3.5" />
+                {autoPlay && !trimmedQuery ? "自動輪播展示中" : "輪播展示"}
+              </span>
+              <span className="text-xs font-semibold text-slate-500">
+                第 {activeCarouselIndex + 1} / {carouselPool.length} 則
+              </span>
+            </div>
+
+            {carouselPool.length > 1 && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => stepCarousel(-1)}
+                  className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer"
+                  aria-label="上一張卡片"
+                  title="上一張"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAutoPlay((p) => !p)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold transition cursor-pointer"
+                >
+                  {autoPlay ? (
+                    <>
+                      <Pause className="w-3.5 h-3.5" />
+                      <span>暫停輪播</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5" />
+                      <span>繼續輪播</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stepCarousel(1)}
+                  className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer"
+                  aria-label="下一張卡片"
+                  title="下一張"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Spotlight Card + Upcoming Strip */}
+          <div className="grid md:grid-cols-12 gap-4 items-center">
+            {/* Active Spotlight Card (Readable from 2-3m away on display screens!) */}
+            {(() => {
+              const meta = getOrnamentMeta(activeCarouselItem.ornament_type);
+              return (
+                <div
+                  onClick={() => onSelectOrnament(activeCarouselItem)}
+                  className={`${
+                    upcomingItems.length > 0 ? "md:col-span-7" : "md:col-span-12"
+                  } flex flex-col sm:flex-row items-center gap-4 p-3.5 rounded-2xl bg-gradient-to-br from-emerald-50/80 via-white to-amber-50/70 border border-emerald-100 cursor-pointer hover:border-emerald-300 transition`}
+                >
+                  {/* Large Polaroid / Blessing Card */}
+                  <div className="shrink-0">
+                    {activeCarouselItem.photo_url ? (
+                      <img
+                        src={activeCarouselItem.photo_url}
+                        alt={`${activeCarouselItem.nickname} 的聖誕拍立得`}
+                        className="w-40 sm:w-44 rounded-xl shadow-lg border border-slate-200 bg-white"
+                      />
+                    ) : (
+                      <div className="w-40 sm:w-44 aspect-[42/52] rounded-2xl p-4 flex flex-col items-center justify-center text-center bg-gradient-to-br from-emerald-800 to-red-800 text-white shadow-lg border-4 border-amber-200/80 space-y-2">
+                        <div className="text-5xl">{meta.emoji}</div>
+                        <div className="text-xs font-bold text-amber-200 leading-snug">
+                          {settings.event_title}
+                        </div>
+                        <div className="text-[11px] text-white/85">
+                          ✨ 聖誕祝福小卡 ✨
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Large Readable Info & Wish */}
+                  <div className="flex-1 min-w-0 w-full space-y-2.5 text-center sm:text-left">
+                    <div className="flex items-center justify-center sm:justify-start gap-2">
+                      <span
+                        className="w-9 h-9 rounded-full flex items-center justify-center text-xl border-2 shrink-0"
+                        style={{
+                          backgroundColor: meta.bg,
+                          borderColor: meta.ring,
+                        }}
+                      >
+                        {meta.emoji}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-base sm:text-xl font-extrabold text-slate-900 truncate">
+                          {activeCarouselItem.nickname}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          第 {activeCarouselItem.serial_number} 位和平小天使 ·{" "}
+                          {getCardTypeLabel(activeCarouselItem.card_type)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl bg-white border border-emerald-200/80 shadow-xs">
+                      <div className="text-xs font-bold text-emerald-700 mb-1">
+                        💌 聖誕祝福 / Make a Wish
+                      </div>
+                      <p className="text-base sm:text-lg font-bold text-slate-800 leading-relaxed break-words">
+                        「{activeCarouselItem.wish_text}」
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Up-Next Mini Preview Strip */}
+            {upcomingItems.length > 0 && (
+              <div className="md:col-span-5 space-y-2">
+                <div className="text-xs font-bold text-slate-500 px-1">
+                  即將輪播（點選可直接查看）
+                </div>
+                <div className="space-y-2">
+                  {upcomingItems.map((item) => {
+                    const m = getOrnamentMeta(item.ornament_type);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setCursorId(item.id)}
+                        className="w-full text-left p-2 rounded-xl bg-slate-50 hover:bg-amber-50/70 border border-slate-200 hover:border-amber-300 transition flex items-center gap-2.5 cursor-pointer"
+                      >
+                        {item.photo_url ? (
+                          <img
+                            src={item.photo_url}
+                            alt={item.nickname}
+                            className="w-10 h-12 object-cover rounded-lg border border-slate-200 shrink-0 bg-white"
+                          />
+                        ) : (
+                          <div
+                            className="w-10 h-12 rounded-lg flex items-center justify-center text-xl shrink-0"
+                            style={{ backgroundColor: m.bg }}
+                          >
+                            {m.emoji}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-slate-800 truncate">
+                            #{item.serial_number} {m.emoji} {item.nickname}
+                          </div>
+                          <div className="text-xs text-slate-500 truncate mt-0.5">
+                            {item.wish_text}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Full Blessings Gallery below carousel (paginated for smooth 300+ performance) */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-bold text-sm text-slate-800">
@@ -482,7 +736,10 @@ export function ChristmasTreeStage({
                   <button
                     key={o.id}
                     type="button"
-                    onClick={() => onSelectOrnament(o)}
+                    onClick={() => {
+                      setCursorId(o.id);
+                      onSelectOrnament(o);
+                    }}
                     className="text-left p-2.5 rounded-xl bg-slate-50 hover:bg-emerald-50/50 hover:border-emerald-400 border border-slate-200 transition flex items-center gap-2.5 min-w-0 cursor-pointer"
                   >
                     {o.photo_url ? (

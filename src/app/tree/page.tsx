@@ -30,6 +30,8 @@ export default function LiveTreePage() {
   } | null>(null);
 
   const knownIdsRef = useRef<Set<string>>(new Set());
+  const lastListSigRef = useRef<string>("");
+  const lastSettingsSigRef = useRef<string>("");
   const initialLoadedRef = useRef(false);
   const soundOnRef = useRef(soundOn);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -51,9 +53,13 @@ export default function LiveTreePage() {
       const data = await res.json();
 
       if (data.settings) {
-        setSettings(data.settings);
-        if (data.settings.status === "ended") {
-          setKioskOpen(false);
+        const nextSettingsSig = `${data.settings.status}|${data.settings.event_title}|${data.settings.ended_message}`;
+        if (nextSettingsSig !== lastSettingsSigRef.current) {
+          lastSettingsSigRef.current = nextSettingsSig;
+          setSettings(data.settings);
+          if (data.settings.status === "ended") {
+            setKioskOpen(false);
+          }
         }
       }
 
@@ -80,8 +86,14 @@ export default function LiveTreePage() {
           initialLoadedRef.current = true;
         }
 
-        knownIdsRef.current = new Set(list.map((o) => o.id));
-        setOrnaments(list);
+        const nextListSig = list
+          .map((o) => `${o.id}:${o.is_redeemed ? 1 : 0}`)
+          .join("|");
+        if (nextListSig !== lastListSigRef.current) {
+          lastListSigRef.current = nextListSig;
+          knownIdsRef.current = new Set(list.map((o) => o.id));
+          setOrnaments(list);
+        }
       }
     } catch {
       // 忽略單次輪詢網路抖動，3 秒後自動重試

@@ -107,23 +107,30 @@ export function ChristmasTreeStage({
   const count = ornaments.length;
 
   const newestFirst = useMemo(() => ornaments.slice().reverse(), [ornaments]);
-  const trimmedQuery = searchQuery.trim().toLowerCase();
-
-  // 自動輪播排程（每 4.5 秒切換下一張）
+  const newestFirstRef = useRef<OrnamentRecord[]>(newestFirst);
   useEffect(() => {
-    if (!autoPlay || trimmedQuery || newestFirst.length <= 1) return;
+    newestFirstRef.current = newestFirst;
+  }, [newestFirst]);
+
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const hasQuery = Boolean(trimmedQuery);
+  const hasMultiple = newestFirst.length > 1;
+
+  // 自動輪播排程（每 4.5 秒切換下一張；不因背景 3 秒輪詢更新陣列參考而被重置）
+  useEffect(() => {
+    if (!autoPlay || hasQuery || !hasMultiple) return;
     const timer = setInterval(() => {
+      const list = newestFirstRef.current;
+      if (list.length <= 1) return;
       setCursorId((prevId) => {
-        const curIdx = newestFirst.findIndex((o) => o.id === prevId);
+        const curIdx = list.findIndex((o) => o.id === prevId);
         const nextIdx =
-          curIdx < 0
-            ? 1 % newestFirst.length
-            : (curIdx + 1) % newestFirst.length;
-        return newestFirst[nextIdx]?.id ?? null;
+          curIdx < 0 ? 1 % list.length : (curIdx + 1) % list.length;
+        return list[nextIdx]?.id ?? null;
       });
     }, 4500);
     return () => clearInterval(timer);
-  }, [autoPlay, trimmedQuery, newestFirst]);
+  }, [autoPlay, hasQuery, hasMultiple]);
 
   // 依據目前掛載數量與放大倍率，自動調整吊飾尺寸
   const ornamentSizeClass = useMemo(() => {

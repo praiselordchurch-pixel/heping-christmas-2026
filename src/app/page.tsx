@@ -1,7 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, Download, Gift, Sparkles } from "lucide-react";
 import { ChristmasTreeStage } from "@/components/ChristmasTreeStage";
@@ -49,14 +49,32 @@ export default function MobileHomePage() {
     null
   );
 
+  const lastListSigRef = useRef<string>("");
+  const lastSettingsSigRef = useRef<string>("");
+
   const fetchEventState = useCallback(async () => {
     try {
       const res = await fetch("/api/event", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       setConfigured(Boolean(data.configured));
-      if (data.settings) setSettings(data.settings);
-      if (Array.isArray(data.ornaments)) setOrnaments(data.ornaments);
+      if (data.settings) {
+        const nextSettingsSig = `${data.settings.status}|${data.settings.event_title}|${data.settings.ended_message}`;
+        if (nextSettingsSig !== lastSettingsSigRef.current) {
+          lastSettingsSigRef.current = nextSettingsSig;
+          setSettings(data.settings);
+        }
+      }
+      if (Array.isArray(data.ornaments)) {
+        const list: OrnamentRecord[] = data.ornaments;
+        const nextListSig = list
+          .map((o) => `${o.id}:${o.is_redeemed ? 1 : 0}`)
+          .join("|");
+        if (nextListSig !== lastListSigRef.current) {
+          lastListSigRef.current = nextListSig;
+          setOrnaments(list);
+        }
+      }
     } catch {
       // 忽略背景同步短暫錯誤
     } finally {
@@ -182,6 +200,7 @@ export default function MobileHomePage() {
         <ChristmasTreeStage
           settings={settings}
           ornaments={ornaments}
+          paused={Boolean(selectedDetail)}
           onSelectOrnament={(o) => setSelectedDetail(o)}
           showKioskControls={false}
         />

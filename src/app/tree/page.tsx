@@ -131,6 +131,7 @@ export default function LiveTreePage() {
         settings={settings}
         ornaments={ornaments}
         latestId={latestId}
+        paused={Boolean(selectedDetail) || kioskOpen}
         soundOn={soundOn}
         onToggleSound={() => {
           const next = !soundOn;

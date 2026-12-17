@@ -97,3 +97,32 @@ body {
 .ornament-swing {
   animation: gentleSwing 3.4s ease-in-out infinite;
 }
+
+@keyframes carouselEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes carouselProgress {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.carousel-enter {
+  animation: carouselEnter 0.36s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.carousel-progress-bar {
+  transform-origin: left center;
+  animation: carouselProgress 5s linear forwards;
+}

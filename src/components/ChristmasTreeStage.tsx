@@ -28,12 +28,15 @@ interface Props {
   settings: EventSettings;
   ornaments: OrnamentRecord[];
   latestId?: string | null;
+  paused?: boolean;
   soundOn?: boolean;
   onToggleSound?: () => void;
   onSelectOrnament: (orn: OrnamentRecord) => void;
   onOpenKiosk?: () => void;
   showKioskControls?: boolean;
 }
+
+const CAROUSEL_INTERVAL_MS = 5000;
 
 const SNOWFLAKES = Array.from({ length: 18 }, (_, i) => ({
   id: i,
@@ -56,6 +59,7 @@ export function ChristmasTreeStage({
   settings,
   ornaments,
   latestId,
+  paused = false,
   soundOn = true,
   onToggleSound,
   onSelectOrnament,
@@ -69,14 +73,16 @@ export function ChristmasTreeStage({
   const [autoPlay, setAutoPlay] = useState(true);
   const [cursorId, setCursorId] = useState<string | null>(null);
   const [seenLatestId, setSeenLatestId] = useState<string | null>(null);
+  const [timerEpoch, setTimerEpoch] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // 新吊飾剛掛上時，輪播立即插播展示這位小朋友的卡片！
+  // 新吊飾剛掛上時，輪播立即插播展示這位小朋友的卡片並給足完整 5 秒！
   if (latestId && latestId !== seenLatestId) {
     setSeenLatestId(latestId);
     setCursorId(latestId);
+    setTimerEpoch((n) => n + 1);
   }
 
   useEffect(() => {
@@ -115,10 +121,11 @@ export function ChristmasTreeStage({
   const trimmedQuery = searchQuery.trim().toLowerCase();
   const hasQuery = Boolean(trimmedQuery);
   const hasMultiple = newestFirst.length > 1;
+  const isActivelyPlaying = autoPlay && !paused && !hasQuery && hasMultiple;
 
-  // 自動輪播排程（每 4.5 秒切換下一張；不因背景 3 秒輪詢更新陣列參考而被重置）
+  // 自動輪播排程（精準 5 秒換下一張；手動切換或插播時依 timerEpoch 重新給足 5 秒）
   useEffect(() => {
-    if (!autoPlay || hasQuery || !hasMultiple) return;
+    if (!isActivelyPlaying) return;
     const timer = setInterval(() => {
       const list = newestFirstRef.current;
       if (list.length <= 1) return;
@@ -128,9 +135,9 @@ export function ChristmasTreeStage({
           curIdx < 0 ? 1 % list.length : (curIdx + 1) % list.length;
         return list[nextIdx]?.id ?? null;
       });
-    }, 4500);
+    }, CAROUSEL_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [autoPlay, hasQuery, hasMultiple]);
+  }, [isActivelyPlaying, timerEpoch]);
 
   // 依據目前掛載數量與放大倍率，自動調整吊飾尺寸
   const ornamentSizeClass = useMemo(() => {
@@ -193,11 +200,30 @@ export function ChristmasTreeStage({
     return items;
   }, [carouselPool, activeCarouselIndex]);
 
+  // 背景預載接下來 3 張拍立得圖片，切換時零延遲、不閃白也不會圖文不同步！
+  useEffect(() => {
+    if (carouselPool.length <= 1 || activeCarouselIndex < 0) return;
+    const preloadCount = Math.min(3, carouselPool.length - 1);
+    for (let i = 1; i <= preloadCount; i++) {
+      const target =
+        carouselPool[(activeCarouselIndex + i) % carouselPool.length];
+      if (target?.photo_url) {
+        const img = new window.Image();
+        img.src = target.photo_url;
+      }
+    }
+  }, [carouselPool, activeCarouselIndex]);
+
+  function jumpToCard(id: string) {
+    setCursorId(id);
+    setTimerEpoch((n) => n + 1);
+  }
+
   function stepCarousel(delta: number) {
     if (carouselPool.length <= 1 || activeCarouselIndex < 0) return;
     const nextIdx =
       (activeCarouselIndex + delta + carouselPool.length) % carouselPool.length;
-    setCursorId(carouselPool[nextIdx].id);
+    jumpToCard(carouselPool[nextIdx].id);
   }
 
   const stageWidthPx = zoom === 1 ? undefined : zoom === 1.8 ? 820 : 1200;
@@ -540,7 +566,7 @@ export function ChristmasTreeStage({
                     key={o.id}
                     type="button"
                     onClick={() => {
-                      setCursorId(o.id);
+                      jumpToCard(o.id);
                       onSelectOrnament(o);
                     }}
                     style={{
@@ -549,11 +575,11 @@ export function ChristmasTreeStage({
                       backgroundColor: meta.bg,
                       borderColor: meta.ring,
                     }}
-                    className={`ornament-btn rounded-full flex items-center justify-center cursor-pointer leading-none ${ornamentSizeClass} ${
+                    className={`ornament-btn rounded-full flex items-center justify-center cursor-pointer leading-none transition-all duration-300 ${ornamentSizeClass} ${
                       isMatched
                         ? "z-40 scale-150 ring-4 ring-amber-300 shadow-[0_0_28px_rgba(253,224,71,1)] animate-pulse"
                         : isCarouselSpotlight
-                          ? "z-30 scale-135 ring-4 ring-amber-300 shadow-[0_0_26px_rgba(253,224,71,0.95)]"
+                          ? "z-30 scale-125 ring-4 ring-amber-300 shadow-[0_0_26px_rgba(253,224,71,0.95)]"
                           : isNew
                             ? "ornament-new z-30 ring-4 ring-amber-300 shadow-[0_0_24px_rgba(253,224,71,0.95)]"
                             : isDimmed
@@ -594,77 +620,96 @@ export function ChristmasTreeStage({
           >
             <div className="bg-white/95 text-slate-900 rounded-2xl sm:rounded-3xl p-3 sm:p-4 shadow-2xl border-2 border-amber-300/80 flex flex-col gap-2.5 lg:h-full lg:max-h-[680px]">
               {/* Dock Top Controls */}
-              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/80 shrink-0">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-extrabold shrink-0">
-                    <Sparkles className="w-3 h-3" />
-                    {autoPlay && !trimmedQuery ? "自動輪播" : "精選卡片"}
-                  </span>
-                  {carouselPool.length > 0 && (
-                    <span className="text-[11px] font-bold text-slate-500">
-                      {activeCarouselIndex + 1} / {carouselPool.length}
+              <div className="space-y-1.5 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-extrabold shrink-0">
+                      <Sparkles className="w-3 h-3" />
+                      {isActivelyPlaying ? "5 秒自動輪播" : "精選卡片"}
                     </span>
+                    {carouselPool.length > 0 && (
+                      <span className="text-[11px] font-bold text-slate-500">
+                        {activeCarouselIndex + 1} / {carouselPool.length}
+                      </span>
+                    )}
+                  </div>
+
+                  {carouselPool.length > 1 && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => stepCarousel(-1)}
+                        className="p-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                        aria-label="上一張"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAutoPlay((p) => !p);
+                          setTimerEpoch((n) => n + 1);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-bold cursor-pointer"
+                      >
+                        {autoPlay ? (
+                          <>
+                            <Pause className="w-3 h-3" />
+                            <span>暫停</span>
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-3 h-3" />
+                            <span>播放</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => stepCarousel(1)}
+                        className="p-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                        aria-label="下一張"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   )}
                 </div>
 
-                {carouselPool.length > 1 && (
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => stepCarousel(-1)}
-                      className="p-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
-                      aria-label="上一張"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAutoPlay((p) => !p)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-bold cursor-pointer"
-                    >
-                      {autoPlay ? (
-                        <>
-                          <Pause className="w-3 h-3" />
-                          <span>暫停</span>
-                        </>
-                      ) : (
-                        <>
-                          <Play className="w-3 h-3" />
-                          <span>播放</span>
-                        </>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => stepCarousel(1)}
-                      className="p-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
-                      aria-label="下一張"
-                    >
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
+                {/* Smooth 5-Second Visual Countdown Progress Bar */}
+                <div className="h-1 w-full rounded-full bg-slate-200/90 overflow-hidden">
+                  {isActivelyPlaying && activeCarouselItem ? (
+                    <div
+                      key={`${activeCarouselItem.id}-${timerEpoch}`}
+                      className="h-full w-full rounded-full bg-gradient-to-r from-emerald-500 via-amber-400 to-red-500 carousel-progress-bar"
+                    />
+                  ) : (
+                    <div className="h-full w-full rounded-full bg-slate-300/60" />
+                  )}
+                </div>
               </div>
 
-              {/* Active Spotlight Card */}
+              {/* Active Spotlight Card with Smooth Enter Animation */}
               {activeCarouselItem ? (
                 (() => {
                   const meta = getOrnamentMeta(activeCarouselItem.ornament_type);
                   return (
                     <div
+                      key={activeCarouselItem.id}
                       onClick={() => onSelectOrnament(activeCarouselItem)}
-                      className="flex-1 min-h-0 flex flex-row lg:flex-col items-center gap-3 cursor-pointer group"
+                      className="carousel-enter flex-1 min-h-0 flex flex-row lg:flex-col items-center gap-3 cursor-pointer group"
                     >
-                      {/* Polaroid Thumbnail (Compact & Crisp on Portrait, Large Showcase on Landscape) */}
-                      <div className="shrink-0">
+                      {/* Fixed-Aspect Polaroid Frame (Zero layout shift between cards!) */}
+                      <div className="shrink-0 h-[136px] sm:h-[168px] lg:h-auto lg:w-52 xl:w-56 aspect-[42/52]">
                         {activeCarouselItem.photo_url ? (
                           <img
+                            key={activeCarouselItem.photo_url}
                             src={activeCarouselItem.photo_url}
                             alt={`${activeCarouselItem.nickname} 的聖誕拍立得`}
-                            className="h-[132px] sm:h-[168px] lg:h-auto lg:w-52 xl:w-56 w-auto rounded-xl shadow-md border border-slate-200 bg-white object-contain group-hover:scale-[1.02] transition"
+                            className="w-full h-full rounded-xl shadow-md border border-slate-200 bg-slate-100 object-cover group-hover:scale-[1.02] transition"
                           />
                         ) : (
-                          <div className="h-[132px] sm:h-[168px] lg:h-auto lg:w-52 aspect-[42/52] rounded-2xl p-3 flex flex-col items-center justify-center text-center bg-gradient-to-br from-emerald-800 to-red-800 text-white shadow-md border-4 border-amber-200/80 space-y-1.5">
+                          <div className="w-full h-full rounded-2xl p-3 flex flex-col items-center justify-center text-center bg-gradient-to-br from-emerald-800 to-red-800 text-white shadow-md border-4 border-amber-200/80 space-y-1.5">
                             <div className="text-4xl lg:text-5xl">
                               {meta.emoji}
                             </div>
@@ -737,7 +782,7 @@ export function ChristmasTreeStage({
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() => setCursorId(item.id)}
+                        onClick={() => jumpToCard(item.id)}
                         className="w-full text-left p-1.5 rounded-xl bg-slate-50 hover:bg-amber-50 border border-slate-200 transition flex items-center gap-2 cursor-pointer"
                       >
                         {item.photo_url ? (

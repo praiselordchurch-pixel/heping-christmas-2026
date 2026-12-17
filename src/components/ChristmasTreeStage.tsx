@@ -1,7 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ChevronLeft,
@@ -11,6 +11,7 @@ import {
   Pause,
   Play,
   Search,
+  Shuffle,
   Sparkles,
   Volume2,
   VolumeX,
@@ -55,6 +56,20 @@ function getCardTypeLabel(cardType: OrnamentRecord["card_type"]) {
   return "溫馨純祝福卡";
 }
 
+/** Fisher-Yates 公平隨機洗牌（僅在非同步回呼與事件處理器呼叫） */
+function shuffleIds(ids: string[], avoidFirst?: string | null): string[] {
+  const arr = ids.slice();
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  if (avoidFirst && arr.length > 1 && arr[0] === avoidFirst) {
+    const swapIdx = 1 + Math.floor(Math.random() * (arr.length - 1));
+    [arr[0], arr[swapIdx]] = [arr[swapIdx], arr[0]];
+  }
+  return arr;
+}
+
 export function ChristmasTreeStage({
   settings,
   ornaments,
@@ -71,19 +86,180 @@ export function ChristmasTreeStage({
   const [searchQuery, setSearchQuery] = useState("");
   const [galleryLimit, setGalleryLimit] = useState(24);
   const [autoPlay, setAutoPlay] = useState(true);
-  const [cursorId, setCursorId] = useState<string | null>(null);
-  const [seenLatestId, setSeenLatestId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [upcomingIds, setUpcomingIds] = useState<string[]>([]);
+  const [playedInRound, setPlayedInRound] = useState(1);
+  const [isInterruptingNew, setIsInterruptingNew] = useState(false);
   const [timerEpoch, setTimerEpoch] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // 新吊飾剛掛上時，輪播立即插播展示這位小朋友的卡片並給足完整 5 秒！
-  if (latestId && latestId !== seenLatestId) {
-    setSeenLatestId(latestId);
-    setCursorId(latestId);
-    setTimerEpoch((n) => n + 1);
-  }
+  // 公平洗牌袋（Shuffle Bag）狀態：確保每一輪所有卡片都公平播過一次才重新洗牌
+  const allIdsRef = useRef<string[]>([]);
+  const activeIdRef = useRef<string | null>(null);
+  const bagRef = useRef<string[]>([]);
+  const seenInRoundRef = useRef<Set<string>>(new Set());
+  const historyRef = useRef<string[]>([]);
+  const handledLatestRef = useRef<string | null>(null);
+
+  const isActive = settings.status === "active";
+  const count = ornaments.length;
+
+  const newestFirst = useMemo(() => ornaments.slice().reverse(), [ornaments]);
+  const ornamentById = useMemo(() => {
+    const map = new Map<string, OrnamentRecord>();
+    for (const o of ornaments) map.set(o.id, o);
+    return map;
+  }, [ornaments]);
+
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const hasQuery = Boolean(trimmedQuery);
+  const hasMultiple = ornaments.length > 1;
+  const isActivelyPlaying = autoPlay && !paused && !hasQuery && hasMultiple;
+
+  // 同步目前有效 ID 清單到洗牌袋（保留尚未播出的卡片，不重置整輪進度！）
+  const syncBagWithAllIds = useCallback((currentId: string | null) => {
+    const validIds = allIdsRef.current;
+    const validSet = new Set(validIds);
+
+    // 移除已刪除或隱藏的卡片
+    bagRef.current = bagRef.current.filter((id) => validSet.has(id));
+    for (const id of Array.from(seenInRoundRef.current)) {
+      if (!validSet.has(id)) seenInRoundRef.current.delete(id);
+    }
+
+    // 把本輪還沒記錄的新卡片隨機插進剩餘洗牌袋，避免漏播
+    const inBagSet = new Set(bagRef.current);
+    for (const id of validIds) {
+      if (id === currentId) continue;
+      if (!seenInRoundRef.current.has(id) && !inBagSet.has(id)) {
+        const insertAt = Math.floor(
+          Math.random() * (bagRef.current.length + 1)
+        );
+        bagRef.current.splice(insertAt, 0, id);
+        inBagSet.add(id);
+      }
+    }
+
+    // 若洗牌袋已空（代表整輪所有卡片皆公平播完！），重新洗牌開啟新的一輪
+    if (bagRef.current.length === 0 && validIds.length > 1) {
+      const fresh = shuffleIds(validIds, currentId);
+      bagRef.current = fresh.filter((id) => id !== currentId);
+      seenInRoundRef.current = new Set(currentId ? [currentId] : []);
+    }
+  }, []);
+
+  const syncPreviewState = useCallback((currentId: string | null) => {
+    activeIdRef.current = currentId;
+    setActiveId(currentId);
+    setUpcomingIds(bagRef.current.slice(0, 3));
+    setPlayedInRound(Math.max(1, seenInRoundRef.current.size));
+  }, []);
+
+  // 當吊飾清單更新時，同步洗牌袋並在首次載入時隨機抽第一張
+  const idsSignature = useMemo(
+    () => ornaments.map((o) => o.id).join("|"),
+    [ornaments]
+  );
+
+  useEffect(() => {
+    const ids = idsSignature ? idsSignature.split("|") : [];
+    allIdsRef.current = ids;
+
+    const initTimer = setTimeout(() => {
+      if (ids.length === 0) {
+        bagRef.current = [];
+        seenInRoundRef.current.clear();
+        historyRef.current = [];
+        syncPreviewState(null);
+        return;
+      }
+
+      const validSet = new Set(ids);
+      let current = activeIdRef.current;
+
+      if (!current || !validSet.has(current)) {
+        // 首次開啟或原卡片被下架：整組公平洗牌並抽出第一張
+        const shuffled = shuffleIds(ids);
+        current = shuffled[0];
+        bagRef.current = shuffled.slice(1);
+        seenInRoundRef.current = new Set([current]);
+        syncPreviewState(current);
+      } else {
+        // 清單有新增或變動：保留本輪剩餘洗牌袋，絕不重頭播！
+        syncBagWithAllIds(current);
+        syncPreviewState(current);
+      }
+    }, 0);
+
+    return () => clearTimeout(initTimer);
+  }, [idsSignature, syncBagWithAllIds, syncPreviewState]);
+
+  // 保留「新吊飾即時插播」規則：插播滿 5 秒，之後接著跑本輪剩餘的公平隨機袋！
+  useEffect(() => {
+    if (!latestId || latestId === handledLatestRef.current) return;
+    handledLatestRef.current = latestId;
+
+    const t = setTimeout(() => {
+      const prev = activeIdRef.current;
+      if (prev && prev !== latestId) {
+        historyRef.current.push(prev);
+        if (historyRef.current.length > 50) historyRef.current.shift();
+      }
+      // 從剩餘洗牌袋移除此新卡，並標記為本輪已播，其餘卡片順暢接續！
+      bagRef.current = bagRef.current.filter((id) => id !== latestId);
+      seenInRoundRef.current.add(latestId);
+      syncBagWithAllIds(latestId);
+      setIsInterruptingNew(true);
+      syncPreviewState(latestId);
+      setTimerEpoch((n) => n + 1);
+    }, 0);
+
+    return () => clearTimeout(t);
+  }, [latestId, syncBagWithAllIds, syncPreviewState]);
+
+  // 抽下一張公平隨機卡片
+  const drawNextRandom = useCallback(() => {
+    const validIds = allIdsRef.current;
+    if (validIds.length <= 1) return;
+
+    const current = activeIdRef.current;
+    syncBagWithAllIds(current);
+
+    let nextId = bagRef.current.shift();
+    if (!nextId) {
+      const fresh = shuffleIds(validIds, current);
+      nextId = fresh[0];
+      bagRef.current = fresh.slice(1);
+      seenInRoundRef.current = new Set();
+    }
+
+    if (current && current !== nextId) {
+      historyRef.current.push(current);
+      if (historyRef.current.length > 50) historyRef.current.shift();
+    }
+
+    seenInRoundRef.current.add(nextId);
+    // 若剛好抽完最後一張，先預先洗好下一輪讓右側「即將輪播」與預載不空白
+    if (bagRef.current.length === 0 && validIds.length > 1) {
+      const nextRound = shuffleIds(validIds, nextId);
+      bagRef.current = nextRound.filter((id) => id !== nextId);
+      seenInRoundRef.current = new Set([nextId]);
+    }
+
+    setIsInterruptingNew(false);
+    syncPreviewState(nextId);
+  }, [syncBagWithAllIds, syncPreviewState]);
+
+  // 精準 5 秒自動公平隨機輪播
+  useEffect(() => {
+    if (!isActivelyPlaying) return;
+    const timer = setInterval(() => {
+      drawNextRandom();
+    }, CAROUSEL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [isActivelyPlaying, timerEpoch, drawNextRandom]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -108,36 +284,6 @@ export function ChristmasTreeStage({
   function cycleZoom() {
     setZoom((prev) => (prev === 1 ? 1.8 : prev === 1.8 ? 2.6 : 1));
   }
-
-  const isActive = settings.status === "active";
-  const count = ornaments.length;
-
-  const newestFirst = useMemo(() => ornaments.slice().reverse(), [ornaments]);
-  const newestFirstRef = useRef<OrnamentRecord[]>(newestFirst);
-  useEffect(() => {
-    newestFirstRef.current = newestFirst;
-  }, [newestFirst]);
-
-  const trimmedQuery = searchQuery.trim().toLowerCase();
-  const hasQuery = Boolean(trimmedQuery);
-  const hasMultiple = newestFirst.length > 1;
-  const isActivelyPlaying = autoPlay && !paused && !hasQuery && hasMultiple;
-
-  // 自動輪播排程（精準 5 秒換下一張；手動切換或插播時依 timerEpoch 重新給足 5 秒）
-  useEffect(() => {
-    if (!isActivelyPlaying) return;
-    const timer = setInterval(() => {
-      const list = newestFirstRef.current;
-      if (list.length <= 1) return;
-      setCursorId((prevId) => {
-        const curIdx = list.findIndex((o) => o.id === prevId);
-        const nextIdx =
-          curIdx < 0 ? 1 % list.length : (curIdx + 1) % list.length;
-        return list[nextIdx]?.id ?? null;
-      });
-    }, CAROUSEL_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [isActivelyPlaying, timerEpoch]);
 
   // 依據目前掛載數量與放大倍率，自動調整吊飾尺寸
   const ornamentSizeClass = useMemo(() => {
@@ -179,51 +325,104 @@ export function ChristmasTreeStage({
 
   const visibleGallery = galleryList.slice(0, galleryLimit);
 
-  // 目前輪播主卡片與後續預覽卡
-  const carouselPool = matchedIdSet ? galleryList : newestFirst;
-  const activeCarouselIndex = useMemo(() => {
-    if (carouselPool.length === 0) return -1;
-    const found = carouselPool.findIndex((o) => o.id === cursorId);
-    return found >= 0 ? found : 0;
-  }, [carouselPool, cursorId]);
-
-  const activeCarouselItem =
-    activeCarouselIndex >= 0 ? carouselPool[activeCarouselIndex] : null;
+  // 決定目前顯示的輪播主卡與即將輪播卡片
+  const activeCarouselItem = useMemo(() => {
+    if (matchedIdSet) {
+      if (activeId && matchedIdSet.has(activeId)) {
+        return ornamentById.get(activeId) ?? galleryList[0] ?? null;
+      }
+      return galleryList[0] ?? null;
+    }
+    if (activeId && ornamentById.has(activeId)) {
+      return ornamentById.get(activeId)!;
+    }
+    return newestFirst[0] ?? null;
+  }, [matchedIdSet, activeId, ornamentById, galleryList, newestFirst]);
 
   const upcomingItems = useMemo(() => {
-    if (carouselPool.length <= 1 || activeCarouselIndex < 0) return [];
-    const previewCount = Math.min(2, carouselPool.length - 1);
+    if (matchedIdSet) {
+      return galleryList
+        .filter((o) => o.id !== activeCarouselItem?.id)
+        .slice(0, 2);
+    }
     const items: OrnamentRecord[] = [];
-    for (let i = 1; i <= previewCount; i++) {
-      items.push(carouselPool[(activeCarouselIndex + i) % carouselPool.length]);
+    for (const id of upcomingIds) {
+      const rec = ornamentById.get(id);
+      if (rec && rec.id !== activeCarouselItem?.id) {
+        items.push(rec);
+      }
+      if (items.length >= 2) break;
     }
     return items;
-  }, [carouselPool, activeCarouselIndex]);
+  }, [matchedIdSet, galleryList, upcomingIds, ornamentById, activeCarouselItem]);
 
-  // 背景預載接下來 3 張拍立得圖片，切換時零延遲、不閃白也不會圖文不同步！
+  // 背景預載接下來 3 張隨機輪播拍立得圖片，切換零延遲、不閃爍！
   useEffect(() => {
-    if (carouselPool.length <= 1 || activeCarouselIndex < 0) return;
-    const preloadCount = Math.min(3, carouselPool.length - 1);
-    for (let i = 1; i <= preloadCount; i++) {
-      const target =
-        carouselPool[(activeCarouselIndex + i) % carouselPool.length];
-      if (target?.photo_url) {
+    for (const id of upcomingIds.slice(0, 3)) {
+      const rec = ornamentById.get(id);
+      if (rec?.photo_url) {
         const img = new window.Image();
-        img.src = target.photo_url;
+        img.src = rec.photo_url;
       }
     }
-  }, [carouselPool, activeCarouselIndex]);
+  }, [upcomingIds, ornamentById]);
 
   function jumpToCard(id: string) {
-    setCursorId(id);
+    const prev = activeIdRef.current;
+    if (prev && prev !== id) {
+      historyRef.current.push(prev);
+      if (historyRef.current.length > 50) historyRef.current.shift();
+    }
+    bagRef.current = bagRef.current.filter((item) => item !== id);
+    seenInRoundRef.current.add(id);
+    syncBagWithAllIds(id);
+    setIsInterruptingNew(false);
+    syncPreviewState(id);
     setTimerEpoch((n) => n + 1);
   }
 
-  function stepCarousel(delta: number) {
-    if (carouselPool.length <= 1 || activeCarouselIndex < 0) return;
-    const nextIdx =
-      (activeCarouselIndex + delta + carouselPool.length) % carouselPool.length;
-    jumpToCard(carouselPool[nextIdx].id);
+  function stepNext() {
+    if (matchedIdSet) {
+      if (galleryList.length <= 1) return;
+      const curIdx = galleryList.findIndex(
+        (o) => o.id === activeCarouselItem?.id
+      );
+      const next = galleryList[(curIdx + 1) % galleryList.length];
+      if (next) jumpToCard(next.id);
+      return;
+    }
+    drawNextRandom();
+    setTimerEpoch((n) => n + 1);
+  }
+
+  function stepPrev() {
+    if (matchedIdSet) {
+      if (galleryList.length <= 1) return;
+      const curIdx = galleryList.findIndex(
+        (o) => o.id === activeCarouselItem?.id
+      );
+      const prev =
+        galleryList[(curIdx - 1 + galleryList.length) % galleryList.length];
+      if (prev) jumpToCard(prev.id);
+      return;
+    }
+
+    const validSet = new Set(allIdsRef.current);
+    while (historyRef.current.length > 0) {
+      const prevId = historyRef.current.pop()!;
+      if (validSet.has(prevId) && prevId !== activeIdRef.current) {
+        if (activeIdRef.current) {
+          bagRef.current.unshift(activeIdRef.current);
+        }
+        setIsInterruptingNew(false);
+        syncPreviewState(prevId);
+        setTimerEpoch((n) => n + 1);
+        return;
+      }
+    }
+    // 沒有上一張紀錄時，直接隨機換一張
+    drawNextRandom();
+    setTimerEpoch((n) => n + 1);
   }
 
   const stageWidthPx = zoom === 1 ? undefined : zoom === 1.8 ? 820 : 1200;
@@ -354,7 +553,7 @@ export function ChristmasTreeStage({
           </div>
         </header>
 
-        {/* Expandable Floating Search Bar (Doesn't occupy height unless clicked!) */}
+        {/* Expandable Floating Search Bar */}
         {searchOpen && (
           <div className="relative z-20 shrink-0 px-3 sm:px-5 py-2 bg-slate-900/85 border-b border-white/10 flex items-center gap-2">
             <Search className="w-4 h-4 text-amber-300 shrink-0" />
@@ -390,7 +589,7 @@ export function ChristmasTreeStage({
 
         {/* 2. Main Responsive Body: Portrait = Tree TOP + Carousel BOTTOM | Landscape (lg:) = Tree LEFT + Carousel RIGHT */}
         <div className="relative z-10 flex-1 min-h-0 flex flex-col lg:flex-row gap-2 sm:gap-3 p-2 sm:p-3.5">
-          {/* TREE PANEL: Uses CSS container-type:size so 10:11 tree ALWAYS fits perfectly without pushing carousel off-screen! */}
+          {/* TREE PANEL */}
           <div
             style={zoom === 1 ? { containerType: "size" } : undefined}
             className={`relative flex-1 min-h-0 flex items-center justify-center ${
@@ -613,9 +812,9 @@ export function ChristmasTreeStage({
             </div>
           </div>
 
-          {/* 3. IN-VIEWPORT SPOTLIGHT CAROUSEL DOCK (Always visible on Portrait BOTTOM & Landscape RIGHT!) */}
+          {/* 3. IN-VIEWPORT FAIR RANDOM SPOTLIGHT CAROUSEL DOCK */}
           <aside
-            aria-label="現場拍立得與祝福卡片輪播"
+            aria-label="現場拍立得與祝福卡片公平隨機輪播"
             className="shrink-0 lg:w-[370px] xl:w-[410px] lg:h-full flex flex-col justify-center"
           >
             <div className="bg-white/95 text-slate-900 rounded-2xl sm:rounded-3xl p-3 sm:p-4 shadow-2xl border-2 border-amber-300/80 flex flex-col gap-2.5 lg:h-full lg:max-h-[680px]">
@@ -623,22 +822,31 @@ export function ChristmasTreeStage({
               <div className="space-y-1.5 shrink-0">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-extrabold shrink-0">
-                      <Sparkles className="w-3 h-3" />
-                      {isActivelyPlaying ? "5 秒自動輪播" : "精選卡片"}
-                    </span>
-                    {carouselPool.length > 0 && (
-                      <span className="text-[11px] font-bold text-slate-500">
-                        {activeCarouselIndex + 1} / {carouselPool.length}
+                    {isInterruptingNew ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[11px] font-extrabold shrink-0">
+                        <Sparkles className="w-3 h-3" />
+                        新掛上插播！
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-extrabold shrink-0">
+                        <Shuffle className="w-3 h-3" />
+                        {isActivelyPlaying ? "5 秒隨機輪播" : "精選卡片"}
+                      </span>
+                    )}
+                    {count > 0 && (
+                      <span className="text-[11px] font-bold text-slate-500 truncate">
+                        {matchedIdSet
+                          ? `搜尋 ${galleryList.length} 則`
+                          : `本輪 ${Math.min(playedInRound, count)} / ${count}`}
                       </span>
                     )}
                   </div>
 
-                  {carouselPool.length > 1 && (
+                  {count > 1 && (
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => stepCarousel(-1)}
+                        onClick={stepPrev}
                         className="p-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
                         aria-label="上一張"
                       >
@@ -666,7 +874,7 @@ export function ChristmasTreeStage({
                       </button>
                       <button
                         type="button"
-                        onClick={() => stepCarousel(1)}
+                        onClick={stepNext}
                         className="p-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
                         aria-label="下一張"
                       >
@@ -699,7 +907,7 @@ export function ChristmasTreeStage({
                       onClick={() => onSelectOrnament(activeCarouselItem)}
                       className="carousel-enter flex-1 min-h-0 flex flex-row lg:flex-col items-center gap-3 cursor-pointer group"
                     >
-                      {/* Fixed-Aspect Polaroid Frame (Zero layout shift between cards!) */}
+                      {/* Fixed-Aspect Polaroid Frame */}
                       <div className="shrink-0 h-[136px] sm:h-[168px] lg:h-auto lg:w-52 xl:w-56 aspect-[42/52]">
                         {activeCarouselItem.photo_url ? (
                           <img
@@ -765,16 +973,16 @@ export function ChristmasTreeStage({
                     等待第一位聖誕小天使登場！
                   </div>
                   <div className="text-xs text-slate-500">
-                    掃描立牌 QR Code，你的拍立得與祝福就會在這裡輪播展示 ✨
+                    掃描立牌 QR Code，你的拍立得與祝福就會在這裡隨機輪播展示 ✨
                   </div>
                 </div>
               )}
 
-              {/* Up-Next Mini Previews (Shown on Landscape large displays where vertical height is abundant) */}
+              {/* Up-Next Mini Previews (Landscape) */}
               {upcomingItems.length > 0 && (
                 <div className="hidden lg:block pt-2 border-t border-slate-200/80 space-y-1.5 shrink-0">
                   <div className="text-[11px] font-bold text-slate-400">
-                    即將輪播
+                    即將隨機輪播
                   </div>
                   {upcomingItems.map((item) => {
                     const m = getOrnamentMeta(item.ornament_type);
@@ -813,7 +1021,7 @@ export function ChristmasTreeStage({
                 </div>
               )}
 
-              {/* Quick Link to Photo Booth when Active (Only on wide/non-fullscreen when controls shown) */}
+              {/* Quick Link to Photo Booth when Active (Landscape) */}
               {isActive && showKioskControls && !isFullscreen && (
                 <div className="hidden lg:flex gap-2 pt-1 shrink-0">
                   <Link
@@ -838,7 +1046,7 @@ export function ChristmasTreeStage({
         </div>
       </div>
 
-      {/* ==================== SCROLLABLE FULL GALLERY BELOW THE FOLD (FOR SELF-BROWSING) ==================== */}
+      {/* ==================== SCROLLABLE FULL GALLERY BELOW THE FOLD ==================== */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-bold text-sm text-slate-800">
@@ -865,7 +1073,7 @@ export function ChristmasTreeStage({
                     key={o.id}
                     type="button"
                     onClick={() => {
-                      setCursorId(o.id);
+                      jumpToCard(o.id);
                       onSelectOrnament(o);
                     }}
                     className="text-left p-2.5 rounded-xl bg-slate-50 hover:bg-emerald-50/50 hover:border-emerald-400 border border-slate-200 transition flex items-center gap-2.5 min-w-0 cursor-pointer"

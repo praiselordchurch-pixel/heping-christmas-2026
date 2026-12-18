@@ -10,6 +10,7 @@ import {
 } from "./types";
 
 let schemaInitialized = false;
+let schemaInitPromise: Promise<void> | null = null;
 
 export function isDatabaseConfigured(): boolean {
   return Boolean(process.env.DATABASE_URL);
@@ -24,65 +25,85 @@ export function getSql() {
 }
 
 /**
- * 自動建立 Neon 資料表（首次啟動自動初始化，免手動跑 SQL 也能直接使用）
+ * 自動建立 Neon 資料表（防併發互鎖版）：
+ * 1. 先做極輕量 SELECT 確認表已存在，冷啟動大量湧入時完全不跑 CREATE TABLE DDL 鎖
+ * 2. 同一個 Serverless 實例內共用單一初始化 Promise，避免重複執行
  */
 export async function ensureSchema(): Promise<void> {
   if (schemaInitialized || !isDatabaseConfigured()) return;
-  const sql = getSql();
+  if (schemaInitPromise) return schemaInitPromise;
 
-  await sql`
-    CREATE TABLE IF NOT EXISTS event_settings (
-      id INTEGER PRIMARY KEY CHECK (id = 1),
-      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended')),
-      event_title TEXT NOT NULL DEFAULT '和平實小聖誕快閃2026',
-      ended_message TEXT NOT NULL DEFAULT '感謝和平實小的大小朋友！今年我們一起點亮了每一份溫暖的聖誕祝福 ✨',
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `;
+  schemaInitPromise = (async () => {
+    const sql = getSql();
 
-  await sql`
-    INSERT INTO event_settings (id, status, event_title, ended_message)
-    VALUES (
-      1,
-      'active',
-      '和平實小聖誕快閃2026',
-      '感謝和平實小的大小朋友！今年我們一起點亮了每一份溫暖的聖誕祝福 ✨'
-    )
-    ON CONFLICT (id) DO NOTHING
-  `;
+    // 快速檢查：資料表已存在就直接通過，零 DDL 鎖競爭！
+    try {
+      await sql`SELECT 1 FROM event_settings LIMIT 1`;
+      await sql`SELECT 1 FROM ornament_photos LIMIT 1`;
+      schemaInitialized = true;
+      return;
+    } catch {
+      // 資料表尚未建立，執行首次初始化
+    }
 
-  await sql`
-    CREATE TABLE IF NOT EXISTS ornaments (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      serial_number INTEGER GENERATED ALWAYS AS IDENTITY,
-      ornament_type TEXT NOT NULL DEFAULT 'star' CHECK (ornament_type IN ('star', 'gingerbread', 'reindeer', 'gift', 'snowman')),
-      nickname TEXT NOT NULL DEFAULT '和平小天使',
-      wish_text TEXT NOT NULL,
-      card_type TEXT NOT NULL DEFAULT 'blessing' CHECK (card_type IN ('photo', 'character', 'doodle', 'blessing')),
-      has_photo BOOLEAN NOT NULL DEFAULT FALSE,
-      source TEXT NOT NULL DEFAULT 'mobile' CHECK (source IN ('mobile', 'kiosk')),
-      is_visible BOOLEAN NOT NULL DEFAULT TRUE,
-      is_redeemed BOOLEAN NOT NULL DEFAULT FALSE,
-      redeemed_at TIMESTAMPTZ,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `;
+    await sql`
+      CREATE TABLE IF NOT EXISTS event_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended')),
+        event_title TEXT NOT NULL DEFAULT '和平實小聖誕快閃2026',
+        ended_message TEXT NOT NULL DEFAULT '感謝和平實小的大小朋友！今年我們一起點亮了每一份溫暖的聖誕祝福 ✨',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
 
-  await sql`
-    CREATE INDEX IF NOT EXISTS idx_ornaments_visible_created
-      ON ornaments (is_visible, created_at ASC)
-  `;
+    await sql`
+      INSERT INTO event_settings (id, status, event_title, ended_message)
+      VALUES (
+        1,
+        'active',
+        '和平實小聖誕快閃2026',
+        '感謝和平實小的大小朋友！今年我們一起點亮了每一份溫暖的聖誕祝福 ✨'
+      )
+      ON CONFLICT (id) DO NOTHING
+    `;
 
-  await sql`
-    CREATE TABLE IF NOT EXISTS ornament_photos (
-      ornament_id UUID PRIMARY KEY REFERENCES ornaments(id) ON DELETE CASCADE,
-      mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
-      data_base64 TEXT NOT NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `;
+    await sql`
+      CREATE TABLE IF NOT EXISTS ornaments (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        serial_number INTEGER GENERATED ALWAYS AS IDENTITY,
+        ornament_type TEXT NOT NULL DEFAULT 'star' CHECK (ornament_type IN ('star', 'gingerbread', 'reindeer', 'gift', 'snowman')),
+        nickname TEXT NOT NULL DEFAULT '和平小天使',
+        wish_text TEXT NOT NULL,
+        card_type TEXT NOT NULL DEFAULT 'blessing' CHECK (card_type IN ('photo', 'character', 'doodle', 'blessing')),
+        has_photo BOOLEAN NOT NULL DEFAULT FALSE,
+        source TEXT NOT NULL DEFAULT 'mobile' CHECK (source IN ('mobile', 'kiosk')),
+        is_visible BOOLEAN NOT NULL DEFAULT TRUE,
+        is_redeemed BOOLEAN NOT NULL DEFAULT FALSE,
+        redeemed_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
 
-  schemaInitialized = true;
+    await sql`
+      CREATE INDEX IF NOT EXISTS idx_ornaments_visible_created
+        ON ornaments (is_visible, created_at ASC)
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS ornament_photos (
+        ornament_id UUID PRIMARY KEY REFERENCES ornaments(id) ON DELETE CASCADE,
+        mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+        data_base64 TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    schemaInitialized = true;
+  })().finally(() => {
+    schemaInitPromise = null;
+  });
+
+  return schemaInitPromise;
 }
 
 interface RawOrnamentRow {
@@ -138,6 +159,18 @@ export async function getEventSettings(): Promise<EventSettings> {
     ended_message: String(r.ended_message),
     updated_at: new Date(String(r.updated_at)).toISOString(),
   };
+}
+
+export async function getVisibleOrnamentCount(): Promise<number> {
+  if (!isDatabaseConfigured()) return 0;
+  await ensureSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT COUNT(*)::int AS total
+    FROM ornaments
+    WHERE is_visible = TRUE
+  `;
+  return Number(rows[0]?.total ?? 0);
 }
 
 export async function getVisibleOrnaments(): Promise<OrnamentRecord[]> {
